@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html {
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    @apply bg-[#0a0a0a] font-sans text-neutral-100 antialiased;
+  }
+
+  ::selection {
+    @apply bg-rose-500/30 text-white;
+  }
+
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: #0a0a0a;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #282828;
+    border: 3px solid #0a0a0a;
+    border-radius: 9999px;
+  }
+}
+
+@layer components {
+  .card {
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 1.5rem;
+    background: rgba(20, 20, 20, 0.9);
+    box-shadow:
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.03),
+      0 24px 60px -36px rgba(0, 0, 0, 0.9);
+    -webkit-backdrop-filter: blur(24px);
+    backdrop-filter: blur(24px);
+  }
+
+  .text-gradient {
+    @apply bg-gradient-to-r from-[#ffb27a] via-[#ff7a9c] to-[#ff3d8b] bg-clip-text text-transparent;
+  }
+}
