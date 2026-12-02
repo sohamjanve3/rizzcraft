@@ -8,6 +8,7 @@ import {
   ClipboardPaste,
   Copy,
   Flame,
+  Heart,
   History as HistoryIcon,
   ImagePlus,
   Loader2,
@@ -17,6 +18,7 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
+  UserPlus,
   Wand2,
   X,
 } from 'lucide-react'
@@ -39,6 +41,24 @@ const VIBES = [
 
 const HISTORY_KEY = 'rizzcraft_history'
 const HISTORY_LIMIT = 15
+const MAX_IMAGES = 6
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024
+const MAX_TOTAL_IMAGE_BYTES = 14 * 1024 * 1024
+
+const MATCH_MODES = [
+  {
+    id: 'matched',
+    label: 'We matched',
+    hint: 'Move the chat forward',
+    icon: Heart,
+  },
+  {
+    id: 'not-matched',
+    label: 'Not matched yet',
+    hint: 'Earn the match',
+    icon: UserPlus,
+  },
+]
 
 const historyDateFormatter = new Intl.DateTimeFormat(undefined, {
   month: 'short',
@@ -132,7 +152,16 @@ function readHistory() {
             ? batch.vibes.filter((vibe) => typeof vibe === 'string').slice(0, 4)
             : [],
           context: typeof batch.context === 'string' ? batch.context : '',
-          hasImage: Boolean(batch.hasImage),
+          hasImage: Boolean(batch.hasImage) || Number(batch.imageCount) > 0,
+          imageCount: Number.isFinite(batch.imageCount)
+            ? Math.max(0, Math.floor(batch.imageCount))
+            : batch.hasImage
+              ? 1
+              : 0,
+          matchStatus:
+            batch.matchStatus === 'matched' || batch.matchStatus === 'not-matched'
+              ? batch.matchStatus
+              : null,
           replies,
         }
       })
@@ -145,6 +174,44 @@ function readHistory() {
 
 function selectedVibeLabels(vibeIds) {
   return VIBES.filter((vibe) => vibeIds.includes(vibe.id)).map((vibe) => vibe.label)
+}
+
+function readImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type?.startsWith('image/')) {
+      reject(new Error('type'))
+      return
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      reject(new Error('size'))
+      return
+    }
+
+    const reader = new FileReader()
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : ''
+      const comma = dataUrl.indexOf(',')
+      if (comma === -1) {
+        reject(new Error('read'))
+        return
+      }
+
+      const header = dataUrl.slice(0, comma)
+      const base64 = dataUrl.slice(comma + 1)
+      const mimeType = header.match(/^data:([^;]+)/)?.[1] || file.type || 'image/png'
+
+      resolve({
+        id: createId('image'),
+        dataUrl,
+        base64,
+        mimeType,
+        name: file.name || 'Pasted screenshot',
+        size: file.size,
+      })
+    }
+    reader.onerror = () => reject(new Error('read'))
+    reader.readAsDataURL(file)
+  })
 }
 
 function LoadingGrid() {
@@ -339,8 +406,15 @@ function HistoryDrawer({ history, open, onToggle, onClear, onCopy, copiedId }) {
                         <span className="text-[10px] text-muted">{modelLabel(batch.model)}</span>
                       </span>
                       <span className="mt-0.5 block truncate text-[10px] text-muted">
-                        {batch.vibes.length ? batch.vibes.join(' · ') : 'Auto-Mix (Best)'}
-                        {batch.hasImage ? ' · screenshot' : ''}
+                        {batch.matchStatus === 'matched'
+                          ? 'matched chat'
+                          : batch.matchStatus === 'not-matched'
+                            ? 'profile opener'
+                            : 'saved batch'}
+                        {batch.vibes.length ? ` · ${batch.vibes.join(' · ')}` : ''}
+                        {batch.imageCount
+                          ? ` · ${batch.imageCount} screenshot${batch.imageCount === 1 ? '' : 's'}`
+                          : ''}
                       </span>
                     </span>
                     <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted transition-transform group-open:rotate-180" />
@@ -400,7 +474,9 @@ function HistoryDrawer({ history, open, onToggle, onClear, onCopy, copiedId }) {
 
 export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [image, setImage] = useState(null)
+  const [images, setImages] = useState([])
+  const [matchStatus, setMatchStatus] = useState('not-matched')
+  const [resultMode, setResultMode] = useState('not-matched')
   const [context, setContext] = useState('')
   const [vibes, setVibes] = useState(['auto'])
   const [isDragging, setIsDragging] = useState(false)
@@ -416,6 +492,7 @@ export default function App() {
 
   const fileInputRef = useRef(null)
   const resultsRef = useRef(null)
+  const imagesRef = useRef([])
   const dragDepth = useRef(0)
   const toastTimer = useRef(null)
   const copyTimer = useRef(null)
@@ -426,6 +503,10 @@ export default function App() {
       if (copyTimer.current) clearTimeout(copyTimer.current)
     }
   }, [])
+
+  useEffect(() => {
+    imagesRef.current = images
+  }, [images])
 
   useEffect(() => {
     try {
@@ -443,45 +524,90 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 2800)
   }, [])
 
-  const handleImageFile = useCallback(
-    (file) => {
-      if (!file) return
-      if (!file.type.startsWith('image/')) {
-        showToast('That file is not an image', 'error')
-        return
-      }
-      if (file.size > 10 * 1024 * 1024) {
-        showToast('Image is over 10MB — try a smaller screenshot', 'error')
+  const handleImageFiles = useCallback(
+    async (fileList) => {
+      const files = Array.from(fileList ?? []).filter(Boolean)
+      if (!files.length) return
+
+      const imageFiles = files.filter((file) => file.type.startsWith('image/'))
+      if (!imageFiles.length) {
+        showToast('Those files are not images', 'error')
         return
       }
 
-      const reader = new FileReader()
-      reader.onload = () => {
-        const dataUrl = typeof reader.result === 'string' ? reader.result : ''
-        const comma = dataUrl.indexOf(',')
-        if (comma === -1) {
-          showToast('Could not read that image', 'error')
-          return
+      const current = imagesRef.current
+      if (current.length >= MAX_IMAGES) {
+        showToast(`You can add up to ${MAX_IMAGES} screenshots`, 'error')
+        return
+      }
+
+      const results = await Promise.all(
+        imageFiles.map(async (file) => {
+          try {
+            return { image: await readImageFile(file) }
+          } catch (error) {
+            return { error: error?.message || 'read' }
+          }
+        }),
+      )
+      const prepared = results.filter((item) => item.image).map((item) => item.image)
+      const failed = results.filter((item) => item.error)
+
+      if (!prepared.length) {
+        const sizeFailed = failed.some((item) => item.error === 'size')
+        showToast(
+          sizeFailed
+            ? `Each screenshot must be under ${formatBytes(MAX_IMAGE_BYTES)}`
+            : 'Could not read one of those images',
+          'error',
+        )
+        return
+      }
+
+      const next = [...current]
+      let totalBytes = current.reduce((sum, item) => sum + item.size, 0)
+      let skipped = failed.length
+
+      for (const item of prepared) {
+        if (next.length >= MAX_IMAGES || totalBytes + item.size > MAX_TOTAL_IMAGE_BYTES) {
+          skipped += 1
+          continue
         }
-
-        const header = dataUrl.slice(0, comma)
-        const base64 = dataUrl.slice(comma + 1)
-        const mimeType = header.match(/^data:([^;]+)/)?.[1] || file.type || 'image/png'
-
-        setImage({
-          dataUrl,
-          base64,
-          mimeType,
-          name: file.name || 'Pasted screenshot',
-          size: file.size,
-        })
-        showToast('Screenshot added')
+        next.push(item)
+        totalBytes += item.size
       }
-      reader.onerror = () => showToast('Could not read that image', 'error')
-      reader.readAsDataURL(file)
+
+      const added = next.length - current.length
+      if (!added) {
+        showToast('Those screenshots are too large together — remove one and retry', 'error')
+        return
+      }
+
+      imagesRef.current = next
+      setImages(next)
+
+      if (skipped) {
+        showToast(
+          `Added ${added}; ${skipped} skipped (max ${MAX_IMAGES} shots / ${formatBytes(MAX_TOTAL_IMAGE_BYTES)})`,
+          'error',
+        )
+      } else {
+        showToast(`${added} screenshot${added === 1 ? '' : 's'} added`)
+      }
     },
     [showToast],
   )
+
+  const removeImage = (id) => {
+    const next = imagesRef.current.filter((item) => item.id !== id)
+    imagesRef.current = next
+    setImages(next)
+  }
+
+  const clearImages = () => {
+    imagesRef.current = []
+    setImages([])
+  }
 
   // Paste screenshots straight from the clipboard anywhere on the page.
   useEffect(() => {
@@ -489,19 +615,19 @@ export default function App() {
       const items = event.clipboardData?.items
       if (!items?.length) return
 
-      const imageItem = Array.from(items).find((item) => item.type.startsWith('image/'))
-      if (!imageItem) return
+      const files = Array.from(items)
+        .filter((item) => item.type.startsWith('image/'))
+        .map((item) => item.getAsFile())
+        .filter(Boolean)
 
-      const file = imageItem.getAsFile()
-      if (file) {
-        event.preventDefault()
-        handleImageFile(file)
-      }
+      if (!files.length) return
+      event.preventDefault()
+      handleImageFiles(files)
     }
 
     window.addEventListener('paste', onPaste)
     return () => window.removeEventListener('paste', onPaste)
-  }, [handleImageFile])
+  }, [handleImageFiles])
 
   const handleDragEnter = (event) => {
     event.preventDefault()
@@ -524,8 +650,8 @@ export default function App() {
     event.preventDefault()
     dragDepth.current = 0
     setIsDragging(false)
-    const file = event.dataTransfer.files?.[0]
-    if (file) handleImageFile(file)
+    const files = event.dataTransfer.files
+    if (files?.length) handleImageFiles(files)
   }
 
   const toggleVibe = (id) => {
@@ -550,21 +676,24 @@ export default function App() {
       return
     }
 
-    if (!image && !context.trim()) {
-      showToast('Add a screenshot or some context first.', 'error')
+    if (!images.length && !context.trim()) {
+      showToast('Add at least one screenshot or some context first.', 'error')
       return
     }
 
     const trimmedContext = context.trim()
     const vibeLabels = selectedVibeLabels(vibes)
-    const imagePayload = image
-      ? { mimeType: image.mimeType, base64: image.base64 }
-      : null
+    const imagePayload = images.map((item) => ({
+      mimeType: item.mimeType,
+      base64: item.base64,
+    }))
+    const mode = matchStatus
 
     setError(null)
     setCopiedId(null)
     setIsGenerating(true)
     setReplies([])
+    setResultMode(mode)
 
     try {
       const generated = await fetchGeminiReplies({
@@ -572,7 +701,8 @@ export default function App() {
         model,
         context: trimmedContext,
         vibes: vibeLabels,
-        image: imagePayload,
+        images: imagePayload,
+        matchStatus: mode,
       })
 
       const nextReplies = generated.map((item) => ({ ...item, id: createId('reply') }))
@@ -583,7 +713,9 @@ export default function App() {
         model,
         vibes: vibeLabels,
         context: trimmedContext.slice(0, 400),
-        hasImage: Boolean(imagePayload),
+        hasImage: imagePayload.length > 0,
+        imageCount: imagePayload.length,
+        matchStatus: mode,
         replies: nextReplies,
       }
 
@@ -615,9 +747,10 @@ export default function App() {
     }
 
     const vibeLabels = selectedVibeLabels(vibes)
-    const imagePayload = image
-      ? { mimeType: image.mimeType, base64: image.base64 }
-      : null
+    const imagePayload = images.map((item) => ({
+      mimeType: item.mimeType,
+      base64: item.base64,
+    }))
 
     setError(null)
     setCopiedId(null)
@@ -629,7 +762,8 @@ export default function App() {
         model,
         context: context.trim(),
         vibes: vibeLabels,
-        image: imagePayload,
+        images: imagePayload,
+        matchStatus: resultMode,
         reply,
       })
 
@@ -699,6 +833,9 @@ export default function App() {
   const vibeSummary = vibes.includes('auto')
     ? 'Auto-Mix balancing all angles'
     : `${vibes.length} ${vibes.length === 1 ? 'vibe' : 'vibes'} selected`
+  const totalImageBytes = images.reduce((sum, item) => sum + item.size, 0)
+  const isMatched = matchStatus === 'matched'
+  const resultIsMatched = resultMode === 'matched'
 
   const busy = isGenerating || Boolean(spicingId)
 
@@ -739,16 +876,16 @@ export default function App() {
         <section className="pt-8 sm:pt-12">
           <div className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-[11px] font-medium text-neutral-300">
             <Sparkles className="h-3 w-3 text-rose-400" />
-            Hinge opener &amp; reply studio
+            Hinge profile &amp; chat copilot
           </div>
 
           <h1 className="mt-4 max-w-xl text-[32px] font-semibold leading-[1.06] tracking-[-0.035em] text-white sm:text-5xl">
-            Turn a screenshot into <span className="text-gradient">a great reply.</span>
+            Turn her profile into <span className="text-gradient">your next move.</span>
           </h1>
 
           <p className="mt-3 max-w-md text-[15px] leading-relaxed text-neutral-400">
-            Drop a Hinge profile, prompt, or chat. Get four angles that sound human — not
-            like a copy-paste line.
+            Add profile photos, prompts, and chat screenshots. We&apos;ll find the details that
+            get a reply — or keep the conversation moving.
           </p>
         </section>
 
@@ -761,18 +898,21 @@ export default function App() {
                 </span>
                 <h2 className="text-sm font-medium text-white">The evidence</h2>
               </div>
-              <span className="text-[11px] text-muted">Screenshot + context</span>
+              <span className="text-[11px] text-muted">
+                {images.length ? `${images.length}/${MAX_IMAGES} screenshots` : 'Profile + chat'}
+              </span>
             </div>
 
             <input
               ref={fileInputRef}
               type="file"
               accept="image/*"
+              multiple
               className="hidden"
-              aria-label="Upload a Hinge screenshot"
+              aria-label="Upload Hinge screenshots"
               onChange={(event) => {
-                const file = event.target.files?.[0]
-                if (file) handleImageFile(file)
+                const files = Array.from(event.target.files ?? [])
+                if (files.length) handleImageFiles(files)
                 event.target.value = ''
               }}
             />
@@ -783,42 +923,69 @@ export default function App() {
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
             >
-              {image ? (
+              {images.length > 0 ? (
                 <div
-                  className={`relative flex items-center gap-3 rounded-2xl border p-3 transition ${
+                  className={`rounded-2xl border p-3 transition ${
                     isDragging
                       ? 'border-rose-400/60 bg-rose-500/[0.06]'
                       : 'border-white/10 bg-black/30'
                   }`}
                 >
-                  <img
-                    src={image.dataUrl}
-                    alt="Uploaded Hinge screenshot preview"
-                    className="h-20 w-20 shrink-0 rounded-xl object-cover ring-1 ring-white/10"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
-                      Screenshot attached
-                    </p>
-                    <p className="mt-1 truncate text-sm font-medium text-white">{image.name}</p>
-                    <p className="mt-0.5 text-[11px] text-muted">{formatBytes(image.size)}</p>
-                    <div className="mt-2 flex items-center gap-2">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-medium uppercase tracking-wider text-muted">
+                        {images.length} of {MAX_IMAGES} screenshots
+                      </p>
+                      <p className="mt-1 text-[11px] leading-relaxed text-muted">
+                        Profile photos first, then prompts and chats.{' '}
+                        {formatBytes(totalImageBytes)} total.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearImages}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-neutral-300 transition hover:border-rose-400/30 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Clear all
+                    </button>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {images.map((item, index) => (
+                      <div
+                        key={item.id}
+                        className="group relative overflow-hidden rounded-xl border border-white/10 bg-black/40"
+                      >
+                        <img
+                          src={item.dataUrl}
+                          alt={`Screenshot ${index + 1}: ${item.name}`}
+                          className="aspect-[9/16] w-full object-cover"
+                        />
+                        <span className="absolute left-1.5 top-1.5 grid h-5 min-w-5 place-items-center rounded-md bg-black/70 px-1 text-[9px] font-semibold text-white backdrop-blur">
+                          {index + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => removeImage(item.id)}
+                          aria-label={`Remove screenshot ${index + 1}`}
+                          className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-md bg-black/70 text-neutral-300 backdrop-blur transition hover:bg-rose-500/80 hover:text-white"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+
+                    {images.length < MAX_IMAGES && (
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex h-8 items-center rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-neutral-300 transition hover:border-white/20 hover:text-white"
+                        className="flex aspect-[9/16] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-white/15 bg-white/[0.02] text-muted transition hover:border-rose-400/40 hover:text-white"
                       >
-                        Replace
+                        <ImagePlus className="h-4 w-4" />
+                        <span className="text-[10px] font-medium">Add</span>
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setImage(null)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-neutral-300 transition hover:border-rose-400/30 hover:text-rose-300"
-                      >
-                        <X className="h-3 w-3" />
-                        Remove
-                      </button>
-                    </div>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -840,13 +1007,18 @@ export default function App() {
                   >
                     <ImagePlus className="h-5 w-5" />
                   </span>
-                  <span className="mt-3 text-sm font-medium text-white">Add a Hinge screenshot</span>
-                  <span className="mt-1 inline-flex items-center gap-1 text-xs text-muted">
-                    Tap to upload, drag &amp; drop, or paste
+                  <span className="mt-3 text-sm font-medium text-white">
+                    Add her profile screenshots
+                  </span>
+                  <span className="mt-1 inline-flex flex-wrap items-center justify-center gap-1 text-xs text-muted">
+                    Upload multiple, drag &amp; drop, or paste
                     <ClipboardPaste className="h-3.5 w-3.5" />
                     <kbd className="rounded border border-white/10 bg-white/[0.05] px-1 py-0.5 font-sans text-[10px] text-neutral-400">
                       Ctrl/⌘ + V
                     </kbd>
+                  </span>
+                  <span className="mt-1 text-[10px] text-muted">
+                    Up to {MAX_IMAGES} images · profile photos, prompts &amp; chats
                   </span>
                 </button>
               )}
@@ -864,7 +1036,7 @@ export default function App() {
                 value={context}
                 onChange={(event) => setContext(event.target.value.slice(0, 2000))}
                 rows={3}
-                placeholder="Paste their prompt, bio, or last message… add anything you know."
+                placeholder="Paste her prompt, bio, or chat messages… add anything else you know."
                 className="mt-2 w-full resize-none rounded-2xl border border-white/10 bg-black/40 px-3.5 py-3 text-[14px] leading-relaxed text-white placeholder:text-muted outline-none transition focus:border-rose-400/50 focus:ring-2 focus:ring-rose-500/10"
               />
             </div>
@@ -879,10 +1051,53 @@ export default function App() {
                 </span>
                 <h2 className="text-sm font-medium text-white">Set the vibe</h2>
               </div>
+              <span className="text-[11px] text-muted">
+                {isMatched ? 'Matched chat' : 'Unmatched profile'}
+              </span>
+            </div>
+
+            <div className="mt-3 rounded-2xl border border-white/[0.06] bg-black/20 p-3">
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-medium text-neutral-300">Where are you with her?</p>
+                <span className="text-[10px] text-muted">
+                  {isMatched ? 'Advance the chat' : 'Earn the match'}
+                </span>
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {MATCH_MODES.map((mode) => {
+                  const active = matchStatus === mode.id
+                  const Icon = mode.icon
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setMatchStatus(mode.id)}
+                      className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition active:scale-[0.99] ${
+                        active
+                          ? 'border-rose-400/35 bg-rose-400/10 text-rose-100'
+                          : 'border-white/10 bg-white/[0.02] text-neutral-400 hover:border-white/20 hover:text-neutral-200'
+                      }`}
+                    >
+                      <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="min-w-0">
+                        <span className="block text-[12px] font-medium">{mode.label}</span>
+                        <span className="mt-0.5 block text-[10px] leading-snug opacity-70">
+                          {mode.hint}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="mt-4 flex items-center justify-between gap-3">
+              <p className="text-xs font-medium text-neutral-300">Angles to use</p>
               <span className="text-[11px] text-muted">{vibeSummary}</span>
             </div>
 
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-2 flex flex-wrap gap-2">
               {VIBES.map((vibe) => {
                 const active = vibes.includes(vibe.id)
                 return (
@@ -919,12 +1134,12 @@ export default function App() {
             {isGenerating ? (
               <>
                 <Loader2 className="h-5 w-5 animate-spin" />
-                Crafting replies…
+                Reading her profile…
               </>
             ) : (
               <>
                 <Wand2 className="h-[18px] w-[18px]" />
-                Generate Replies
+                {isMatched ? 'Generate Next Messages' : 'Generate Openers'}
                 <span className="ml-1 rounded-full bg-black/15 px-2 py-0.5 text-[10px] font-semibold tracking-wide">
                   4
                 </span>
@@ -961,7 +1176,9 @@ export default function App() {
                   <span className="grid h-6 w-6 place-items-center rounded-full border border-white/10 bg-white/[0.03] text-[10px] font-semibold text-neutral-400">
                     03
                   </span>
-                  <h2 className="text-lg font-semibold tracking-tight text-white">Ready to send</h2>
+                  <h2 className="text-lg font-semibold tracking-tight text-white">
+                    {resultIsMatched ? 'Keep it moving' : 'Open strong'}
+                  </h2>
                   {!isGenerating && (
                     <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider text-emerald-300/90">
                       <span className="h-1 w-1 rounded-full bg-emerald-400" />
@@ -972,7 +1189,9 @@ export default function App() {
                 <p className="mt-1 pl-8 text-xs text-muted">
                   {isGenerating
                     ? 'Reading the room…'
-                    : 'Fresh angles. Pick your favorite and make it yours.'}
+                    : resultIsMatched
+                      ? 'Next messages built from the chat.'
+                      : 'Profile comments built to earn the match.'}
                 </p>
               </div>
 

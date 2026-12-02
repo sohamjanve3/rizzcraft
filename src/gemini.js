@@ -5,7 +5,13 @@ export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash']
 const API_ROOT = 'https://generativelanguage.googleapis.com/v1beta/models'
 const REQUEST_TIMEOUT_MS = 60000
 
-export const SYSTEM_INSTRUCTION = `You are an elite dating conversationalist and behavioral psychology expert. Analyze the uploaded Hinge screenshot (photos, prompts, aesthetic, body language, background details, or chat history) and/or pasted text. Generate 4 distinct, high-reply-rate openers or replies tailored to the user's selected angle(s).
+export const SYSTEM_INSTRUCTION = `You are an elite dating conversationalist and behavioral psychology expert. Analyze ALL uploaded Hinge screenshots together — profile photos, prompts, bio, aesthetic, body language, background details, and chat history — plus any pasted text. Treat every image as part of the same person's profile or conversation.
+
+The user's match status is provided in the request.
+
+**If MATCHED:** Write 4 distinct next messages that move the existing conversation forward. Build on what was already said, escalate playful tension, make it easy for her to reply, and steer toward a date or a stronger connection. Do not restart the conversation, repeat her words, or ask something already answered.
+
+**If NOT MATCHED YET:** Write 4 distinct profile-based comments or openers designed to maximize the chance she replies and matches. Reference a specific photo, prompt, or detail in a way that is impossible to copy-paste to someone else, shows you actually looked, and gives her an easy, fun reason to respond.
 
 **Core Psychological Frameworks to Apply:**
 - **Push-Pull:** Pair a subtle, playful tease or disqualification with mild intrigue so it never feels like chasing.
@@ -16,11 +22,12 @@ export const SYSTEM_INSTRUCTION = `You are an elite dating conversationalist and
 **Strict Rules:**
 - **Zero Clichés:** Never use generic compliments ('you're gorgeous', 'great smile'), interview questions ('how's your week?', 'what do you do?'), or cringe pickup lines.
 - **Texting Cadence:** Write like a sharp, charismatic guy texting—concise (8 to 22 words max), natural lowercase where appropriate, punchy, effortless, zero exclamation-mark spam.
-- **Grounded in Details:** Every line must reference a specific micro-detail from her photo or prompt so it feels impossible to copy-paste to someone else.
+- **Grounded in Details:** Every line must reference a specific micro-detail from her photos, prompts, or chat so it feels impossible to copy-paste to someone else.
+- **Use All Evidence:** Combine details across multiple screenshots. Do not ignore later images.
 
 Return strictly valid JSON containing an array of 4 objects: [{ "angle": "Technique Name", "hook_detail": "Micro-detail noticed", "reply": "Exact message to send" }].`
 
-const REFINE_SYSTEM_INSTRUCTION = `You are an elite dating conversationalist and behavioral psychology expert. Rewrite the single opener or reply provided by the user so it is noticeably bolder, wittier, and more playful while staying grounded in a specific real detail. Apply push-pull, cold reading, or an open loop where natural. Keep it 8 to 22 words, natural lowercase where appropriate, punchy, and effortless. Never use clichés, generic compliments, interview questions, or exclamation-mark spam. Return strictly valid JSON containing exactly one object: { "angle": "Technique Name", "hook_detail": "Micro-detail noticed", "reply": "Exact message to send" }.`
+const REFINE_SYSTEM_INSTRUCTION = `You are an elite dating conversationalist and behavioral psychology expert. Rewrite the single opener, comment, or reply provided by the user so it is noticeably bolder, wittier, and more playful while staying grounded in a specific real detail. If the match status is MATCHED, make it a stronger next message that moves the conversation forward. If NOT MATCHED YET, make it a more personal profile comment that earns a match. Apply push-pull, cold reading, or an open loop where natural. Keep it 8 to 22 words, natural lowercase where appropriate, punchy, and effortless. Never use clichés, generic compliments, interview questions, or exclamation-mark spam. Return strictly valid JSON containing exactly one object: { "angle": "Technique Name", "hook_detail": "Micro-detail noticed", "reply": "Exact message to send" }.`
 
 const REPLY_SCHEMA = {
   type: 'OBJECT',
@@ -146,7 +153,7 @@ function mapApiError(status, data) {
 
   if (status === 400) {
     return new GeminiError(
-      'Gemini could not process that request. Try a different screenshot or a smaller image.',
+      'Gemini could not process that request. Try fewer screenshots or smaller images.',
       { code: 'bad-request' },
     )
   }
@@ -254,29 +261,44 @@ export function normalizeSingleReply(payload) {
   return normalizeReplyList(payload)[0] ?? null
 }
 
-function buildUserParts({ context, vibes, image, instruction }) {
+function buildUserParts({ context, vibes, images, matchStatus, instruction }) {
   const parts = []
+  const imageList = Array.isArray(images) ? images : []
 
-  if (image?.base64 && image?.mimeType) {
-    parts.push({
-      inlineData: {
-        mimeType: image.mimeType,
-        data: image.base64,
-      },
-    })
+  for (const image of imageList) {
+    if (image?.base64 && image?.mimeType) {
+      parts.push({
+        inlineData: {
+          mimeType: image.mimeType,
+          data: image.base64,
+        },
+      })
+    }
   }
 
   const angleText = vibes?.length ? vibes.join(', ') : 'Auto-Mix (Best)'
-  const contextText = context?.trim() || '(No extra text provided — rely on the screenshot.)'
+  const contextText = context?.trim() || '(No extra text provided — rely on the screenshots.)'
+  const modeText =
+    matchStatus === 'matched'
+      ? 'MATCHED — she is already in the chat. Advance the conversation.'
+      : 'NOT MATCHED YET — she has not matched. Comment on her profile to earn a match.'
+  const evidenceText = imageList.length
+    ? `Uploaded screenshots: ${imageList.length}. Treat them as one profile/chat and use details from all of them.`
+    : 'No screenshots uploaded — rely on the pasted context.'
 
   parts.push({
-    text: `Selected angle(s): ${angleText}\n\nUser context:\n${contextText}\n\n${instruction}`,
+    text: `Match status: ${modeText}\n\n${evidenceText}\n\nSelected angle(s): ${angleText}\n\nUser context:\n${contextText}\n\n${instruction}`,
   })
 
   return parts
 }
 
-function buildGenerationPayload({ context, vibes, image }) {
+function buildGenerationPayload({ context, vibes, images, matchStatus }) {
+  const instruction =
+    matchStatus === 'matched'
+      ? 'Generate exactly 4 next messages that move this conversation forward. Build on the existing chat, make each one easy and fun to answer, and return only the JSON array.'
+      : 'Generate exactly 4 profile-based comments or openers that maximize the chance she replies and matches. Ground every line in a specific micro-detail from her photos or prompts, and return only the JSON array.'
+
   return {
     systemInstruction: {
       parts: [{ text: SYSTEM_INSTRUCTION }],
@@ -284,13 +306,7 @@ function buildGenerationPayload({ context, vibes, image }) {
     contents: [
       {
         role: 'user',
-        parts: buildUserParts({
-          context,
-          vibes,
-          image,
-          instruction:
-            'Generate exactly 4 options now. Ground every line in a specific micro-detail from the screenshot or text, and return only the JSON array.',
-        }),
+        parts: buildUserParts({ context, vibes, images, matchStatus, instruction }),
       },
     ],
     generationConfig: {
@@ -301,7 +317,12 @@ function buildGenerationPayload({ context, vibes, image }) {
   }
 }
 
-function buildRefinementPayload({ context, vibes, image, reply }) {
+function buildRefinementPayload({ context, vibes, images, matchStatus, reply }) {
+  const modeInstruction =
+    matchStatus === 'matched'
+      ? 'Make it a stronger next message that moves the conversation forward.'
+      : 'Make it a more personal profile comment that earns a match.'
+
   return {
     systemInstruction: {
       parts: [{ text: REFINE_SYSTEM_INSTRUCTION }],
@@ -312,8 +333,9 @@ function buildRefinementPayload({ context, vibes, image, reply }) {
         parts: buildUserParts({
           context,
           vibes,
-          image,
-          instruction: `Rewrite this single reply so it is bolder and wittier. Keep the same core angle and micro-detail.\n\nTechnique: ${reply.angle}\nMicro-detail: ${reply.hook_detail || '(use the strongest detail available)'}\nCurrent reply: ${reply.reply}\n\nReturn exactly 1 JSON object, not an array.`,
+          images,
+          matchStatus,
+          instruction: `Rewrite this single option so it is bolder and wittier. ${modeInstruction}\n\nTechnique: ${reply.angle}\nMicro-detail: ${reply.hook_detail || '(use the strongest detail available)'}\nCurrent option: ${reply.reply}\n\nReturn exactly 1 JSON object, not an array.`,
         }),
       },
     ],
@@ -325,11 +347,18 @@ function buildRefinementPayload({ context, vibes, image, reply }) {
   }
 }
 
-export async function generateReplies({ apiKey, model = DEFAULT_GEMINI_MODEL, context, vibes, image }) {
+export async function generateReplies({
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+  context,
+  vibes,
+  images = [],
+  matchStatus = 'not-matched',
+}) {
   const text = await requestGemini({
     apiKey,
     model,
-    payload: buildGenerationPayload({ context, vibes, image }),
+    payload: buildGenerationPayload({ context, vibes, images, matchStatus }),
   })
   const replies = normalizeReplyList(parseJsonPayload(text))
 
@@ -347,13 +376,14 @@ export async function refineReply({
   model = DEFAULT_GEMINI_MODEL,
   context,
   vibes,
-  image,
+  images = [],
+  matchStatus = 'not-matched',
   reply,
 }) {
   const text = await requestGemini({
     apiKey,
     model,
-    payload: buildRefinementPayload({ context, vibes, image, reply }),
+    payload: buildRefinementPayload({ context, vibes, images, matchStatus, reply }),
   })
   const improved = normalizeSingleReply(parseJsonPayload(text))
 

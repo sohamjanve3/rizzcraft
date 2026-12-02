@@ -1,6 +1,6 @@
 # RizzCraft
 
-A mobile-first Hinge opener and reply generator built as a fully static React app. There is no backend and no account: your key and history are stored in this browser, and screenshot/text data goes directly to Google's Gemini API when you generate.
+A mobile-first Hinge profile and chat copilot built as a fully static React app. There is no backend and no account: your key and history are stored in this browser, and screenshot/text data goes directly to Google's Gemini API when you generate.
 
 ## Stack
 
@@ -14,12 +14,14 @@ A mobile-first Hinge opener and reply generator built as a fully static React ap
 ## How it works
 
 1. Add a Google AI Studio API key in **Settings**.
-2. Upload or paste a Hinge screenshot, then add optional prompt/bio/chat context.
-3. Pick one or more vibe pills and tap **Generate Replies**.
-4. Four structured replies come back with a technique, the micro-detail spotted, and the exact message.
-5. Use **Copy** for one-tap copying, or **Spicier / Retry** to refine a single reply with a follow-up request.
+2. Upload or paste up to 6 profile and chat screenshots, then add optional prompt/bio/chat context.
+3. Choose **We matched** or **Not matched yet**, pick one or more vibe pills, and tap generate.
+4. Four structured options come back with a technique, the micro-detail spotted, and the exact message.
+   - **Matched:** next messages that move the existing chat forward.
+   - **Not matched yet:** profile-based comments/openers built to earn the match.
+5. Use **Copy** for one-tap copying, or **Spicier / Retry** to refine a single option with a follow-up request.
 
-Screenshots are read as data URLs, converted to base64, and sent as Gemini `inlineData`. The app requests JSON mode with `responseMimeType: "application/json"` and validates/normalizes the response before rendering. The last 15 successful batches are saved locally under `rizzcraft_history`.
+Each screenshot is read as a data URL, converted to base64, and sent as its own Gemini `inlineData` part. The app requests JSON mode with `responseMimeType: "application/json"` and validates/normalizes the response before rendering. The last 15 successful batches are saved locally under `rizzcraft_history`.
 
 ## Settings
 
@@ -28,7 +30,7 @@ Open the gear icon in the header to save:
 - `gemini_api_key` — your Google AI Studio key (stored in `localStorage`)
 - `gemini_model` — `gemini-3.5-flash-lite` (default) or `gemini-3.5-flash`
 
-If you tap **Generate Replies** without a key, the Settings modal opens automatically.
+If you tap generate without a key, the Settings modal opens automatically.
 
 Get a key from [Google AI Studio](https://aistudio.google.com/apikey).
 
@@ -88,4 +90,4 @@ npm run preview
 
 ## Privacy
 
-RizzCraft stores settings, model choice, and the last 15 generated batches in `localStorage`. Screenshots are only sent to Gemini when you tap a generate or refine button. **Clear History** removes saved batches from this browser. Nothing is uploaded to a RizzCraft server.
+RizzCraft stores settings, model choice, and the last 15 generated batches in `localStorage`. Uploaded screenshots are only sent to Gemini when you tap a generate or refine button. **Clear History** removes saved batches from this browser. Nothing is uploaded to a RizzCraft server.
