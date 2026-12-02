@@ -1,4 +1,6 @@
-export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash'
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+
+export const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash']
 
 const API_ROOT = 'https://generativelanguage.googleapis.com/v1beta/models'
 const REQUEST_TIMEOUT_MS = 60000
@@ -123,7 +125,7 @@ function mapApiError(status, data) {
 
   if (status === 403) {
     return new GeminiError(
-      "This key doesn't have access to that model. Check the key or try Gemini 2.5 Flash in Settings.",
+      "This key doesn't have access to that model. Check the key or try Gemini 3.5 Flash Lite in Settings.",
       { code: 'forbidden', action: 'settings' },
     )
   }

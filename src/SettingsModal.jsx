@@ -13,18 +13,18 @@ import {
 
 const MODEL_OPTIONS = [
   {
-    value: 'gemini-2.5-flash',
-    label: 'Gemini 2.5 Flash',
-    hint: 'Fast — best for quick openers and replies.',
+    value: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash Lite',
+    hint: 'Fast and reliable — recommended for quick openers and replies.',
   },
   {
-    value: 'gemini-2.5-pro',
-    label: 'Gemini 2.5 Pro',
-    hint: 'Smarter — best for tricky conversations.',
+    value: 'gemini-3.5-flash',
+    label: 'Gemini 3.5 Flash',
+    hint: 'Stronger when available, but can be busy during peak demand.',
   },
 ]
 
-const DEFAULT_MODEL = 'gemini-2.5-flash'
+const DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 
 export default function SettingsModal({ open, onClose }) {
   const [apiKey, setApiKey] = useState('')
@@ -171,7 +171,7 @@ export default function SettingsModal({ open, onClose }) {
                 setApiKey(event.target.value)
                 if (status !== 'idle') setStatus('idle')
               }}
-              placeholder="AIza…"
+              placeholder="Paste your Gemini API key"
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}

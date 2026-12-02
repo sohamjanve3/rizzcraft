@@ -26,7 +26,7 @@ Screenshots are read as data URLs, converted to base64, and sent as Gemini `inli
 Open the gear icon in the header to save:
 
 - `gemini_api_key` — your Google AI Studio key (stored in `localStorage`)
-- `gemini_model` — `gemini-2.5-flash` (default) or `gemini-2.5-pro`
+- `gemini_model` — `gemini-3.5-flash-lite` (default) or `gemini-3.5-flash`
 
 If you tap **Generate Replies** without a key, the Settings modal opens automatically.
 

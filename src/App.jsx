@@ -23,6 +23,7 @@ import {
 import SettingsModal from './SettingsModal'
 import {
   DEFAULT_GEMINI_MODEL,
+  GEMINI_MODELS,
   generateReplies as fetchGeminiReplies,
   refineReply as fetchRefinedReply,
 } from './gemini'
@@ -83,18 +84,22 @@ function formatHistoryDate(value) {
   return historyDateFormatter.format(date)
 }
 
+const MODEL_LABELS = {
+  'gemini-3.5-flash-lite': '3.5 Flash Lite',
+  'gemini-3.5-flash': '3.5 Flash',
+  'gemini-2.5-flash': '2.5 Flash',
+  'gemini-2.5-pro': '2.5 Pro',
+}
+
 function modelLabel(model) {
-  return model === 'gemini-2.5-pro' ? '2.5 Pro' : '2.5 Flash'
+  return MODEL_LABELS[model] ?? model.replace(/^gemini-/, '')
 }
 
 function readLocalSettings() {
   try {
     const apiKey = (localStorage.getItem('gemini_api_key') ?? '').trim()
     const storedModel = localStorage.getItem('gemini_model')
-    const model =
-      storedModel === 'gemini-2.5-flash' || storedModel === 'gemini-2.5-pro'
-        ? storedModel
-        : DEFAULT_GEMINI_MODEL
+    const model = GEMINI_MODELS.includes(storedModel) ? storedModel : DEFAULT_GEMINI_MODEL
     return { apiKey, model }
   } catch {
     return { apiKey: '', model: DEFAULT_GEMINI_MODEL }
