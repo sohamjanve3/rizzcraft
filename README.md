@@ -1,6 +1,6 @@
 # RizzCraft
 
-A mobile-first Hinge profile and chat copilot built as a fully static React app. There is no backend and no account: your key and history are stored in this browser, and screenshot/text data goes directly to Google's Gemini API when you generate.
+A mobile-first Hinge profile and chat copilot built as a fully static React app. There is no backend and no account: your key, saved chats, and history are stored in this browser, and screenshot/text data goes directly to Google's Gemini API when you generate.
 
 ## Stack
 
@@ -14,14 +14,24 @@ A mobile-first Hinge profile and chat copilot built as a fully static React app.
 ## How it works
 
 1. Add a Google AI Studio API key in **Settings**.
-2. Upload or paste up to 6 profile and chat screenshots, then add optional prompt/bio/chat context.
-3. Choose **We matched** or **Not matched yet**, pick one or more vibe pills, and tap generate.
-4. Four structured options come back with a technique, the micro-detail spotted, and the exact message.
-   - **Matched:** next messages that move the existing chat forward.
+2. Give the chat a label (her name), upload or paste up to 6 profile and chat screenshots, then add optional notes.
+3. Log the conversation as it happens: switch between **Her** and **You**, paste the latest message, and press Enter. The transcript is saved automatically for that chat.
+4. Choose **We matched** or **Not matched yet**, pick one or more vibe pills, and tap generate.
+5. Four structured options come back with a technique, the micro-detail spotted, and the exact message.
+   - **Matched:** next messages that continue from the newest line in the saved transcript.
    - **Not matched yet:** profile-based comments/openers built to earn the match.
-5. Use **Copy** for one-tap copying, or **Spicier / Retry** to refine a single option with a follow-up request.
+6. Use **Copy** for one-tap copying, or **Spicier / Retry** to refine a single option with a follow-up request.
 
-Each screenshot is read as a data URL, converted to base64, and sent as its own Gemini `inlineData` part. The app requests JSON mode with `responseMimeType: "application/json"` and validates/normalizes the response before rendering. The last 15 successful batches are saved locally under `rizzcraft_history`.
+When she replies, open **Chats**, pick the person, add the new message (or upload a fresh screenshot), and generate again. The app sends the saved transcript, the current screenshots, and the last set of suggestions so it continues the same conversation instead of starting over.
+
+Each screenshot is read as a data URL, converted to base64, and sent as its own Gemini `inlineData` part. The app requests JSON mode with `responseMimeType: "application/json"` and validates/normalizes the response before rendering.
+
+Two local stores are used:
+
+- `rizzcraft_chats` — up to 40 conversations with their transcript, notes, match status, and last 25 generated batches.
+- `rizzcraft_history` — the last 15 batches across all chats.
+
+Screenshots are **not** written to local storage. They stay in the current browser session, so reopen a chat and re-add an image if you need the model to see it again.
 
 ## Settings
 
@@ -90,4 +100,4 @@ npm run preview
 
 ## Privacy
 
-RizzCraft stores settings, model choice, and the last 15 generated batches in `localStorage`. Uploaded screenshots are only sent to Gemini when you tap a generate or refine button. **Clear History** removes saved batches from this browser. Nothing is uploaded to a RizzCraft server.
+RizzCraft stores settings, model choice, saved chats (`rizzcraft_chats`), and the last 15 generated batches (`rizzcraft_history`) in `localStorage`. Saved chats include the message transcript, notes, match status, and generated replies — not screenshots. Uploaded screenshots are only sent to Gemini when you tap a generate or refine button. Deleting a chat or using **Clear History** removes that saved data from this browser. Nothing is uploaded to a RizzCraft server.

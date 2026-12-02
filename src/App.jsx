@@ -12,6 +12,8 @@ import {
   History as HistoryIcon,
   ImagePlus,
   Loader2,
+  MessagesSquare,
+  Plus,
   RefreshCw,
   Settings as SettingsIcon,
   ShieldCheck,
@@ -41,6 +43,12 @@ const VIBES = [
 
 const HISTORY_KEY = 'rizzcraft_history'
 const HISTORY_LIMIT = 15
+const CHATS_KEY = 'rizzcraft_chats'
+const CHAT_LIMIT = 40
+const CHAT_MESSAGE_LIMIT = 200
+const CHAT_BATCH_LIMIT = 25
+const CHAT_NAME_LIMIT = 48
+const MESSAGE_LIMIT = 600
 const MAX_IMAGES = 6
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 const MAX_TOTAL_IMAGE_BYTES = 14 * 1024 * 1024
@@ -174,6 +182,151 @@ function readHistory() {
 
 function selectedVibeLabels(vibeIds) {
   return VIBES.filter((vibe) => vibeIds.includes(vibe.id)).map((vibe) => vibe.label)
+}
+
+function createChat() {
+  const now = new Date().toISOString()
+  return {
+    id: createId('chat'),
+    name: '',
+    matchStatus: 'not-matched',
+    notes: '',
+    messages: [],
+    batches: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+function chatIsEmpty(chat) {
+  if (!chat || typeof chat !== 'object') return true
+  return (
+    !(chat.name ?? '').trim() &&
+    !(chat.notes ?? '').trim() &&
+    !(chat.messages ?? []).length &&
+    !(chat.batches ?? []).length
+  )
+}
+
+function chatPreview(chat) {
+  const messages = chat?.messages ?? []
+  const last = messages[messages.length - 1]
+  if (last) return `${last.role === 'me' ? 'You' : 'Her'}: ${last.text}`
+
+  const batch = (chat?.batches ?? [])[0]
+  if (batch?.replies?.length) return `Suggested: ${batch.replies[0].reply}`
+  if ((chat?.notes ?? '').trim()) return chat.notes.trim()
+  return 'No messages yet'
+}
+
+function normalizeChatMessage(message) {
+  if (!message || typeof message !== 'object') return null
+  const text = typeof message.text === 'string' ? message.text.trim().slice(0, MESSAGE_LIMIT) : ''
+  if (!text) return null
+
+  return {
+    id: typeof message.id === 'string' ? message.id : createId('message'),
+    role: message.role === 'me' ? 'me' : 'her',
+    text,
+    at: typeof message.at === 'string' ? message.at : new Date().toISOString(),
+  }
+}
+
+function normalizeChatBatch(batch) {
+  if (!batch || typeof batch !== 'object' || !Array.isArray(batch.replies)) return null
+
+  const replies = batch.replies
+    .filter((reply) => reply && typeof reply.reply === 'string' && reply.reply.trim())
+    .map((reply) => ({
+      id: typeof reply.id === 'string' ? reply.id : createId('chat-reply'),
+      angle: typeof reply.angle === 'string' ? reply.angle : 'Smart Angle',
+      hook_detail: typeof reply.hook_detail === 'string' ? reply.hook_detail : '',
+      reply: reply.reply.trim(),
+    }))
+
+  if (!replies.length) return null
+
+  return {
+    id: typeof batch.id === 'string' ? batch.id : createId('batch'),
+    createdAt: typeof batch.createdAt === 'string' ? batch.createdAt : new Date().toISOString(),
+    model: typeof batch.model === 'string' ? batch.model : DEFAULT_GEMINI_MODEL,
+    vibes: Array.isArray(batch.vibes)
+      ? batch.vibes.filter((vibe) => typeof vibe === 'string').slice(0, 4)
+      : [],
+    context: typeof batch.context === 'string' ? batch.context : '',
+    imageCount: Number.isFinite(batch.imageCount)
+      ? Math.max(0, Math.floor(batch.imageCount))
+      : 0,
+    matchStatus: batch.matchStatus === 'matched' ? 'matched' : 'not-matched',
+    replies,
+  }
+}
+
+function normalizeChat(chat) {
+  if (!chat || typeof chat !== 'object') return null
+
+  const messages = Array.isArray(chat.messages)
+    ? chat.messages.map(normalizeChatMessage).filter(Boolean).slice(-CHAT_MESSAGE_LIMIT)
+    : []
+  const batches = Array.isArray(chat.batches)
+    ? chat.batches.map(normalizeChatBatch).filter(Boolean).slice(0, CHAT_BATCH_LIMIT)
+    : []
+  const name = typeof chat.name === 'string' ? chat.name.trim().slice(0, CHAT_NAME_LIMIT) : ''
+  const notes = typeof chat.notes === 'string' ? chat.notes.slice(0, 2000) : ''
+
+  if (!name && !notes.trim() && !messages.length && !batches.length) return null
+
+  const createdAt =
+    typeof chat.createdAt === 'string' ? chat.createdAt : new Date().toISOString()
+
+  return {
+    id: typeof chat.id === 'string' ? chat.id : createId('chat'),
+    name,
+    matchStatus: chat.matchStatus === 'matched' ? 'matched' : 'not-matched',
+    notes,
+    messages,
+    batches,
+    createdAt,
+    updatedAt: typeof chat.updatedAt === 'string' ? chat.updatedAt : createdAt,
+  }
+}
+
+function readChats() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(CHATS_KEY) ?? '[]')
+    if (!Array.isArray(parsed)) return []
+
+    return parsed
+      .map(normalizeChat)
+      .filter(Boolean)
+      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+      .slice(0, CHAT_LIMIT)
+  } catch {
+    return []
+  }
+}
+
+function persistChats(chats) {
+  const prepared = chats
+    .filter((chat) => !chatIsEmpty(chat))
+    .slice()
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .slice(0, CHAT_LIMIT)
+    .map((chat) => ({
+      ...chat,
+      messages: chat.messages.slice(-CHAT_MESSAGE_LIMIT),
+      batches: chat.batches.slice(0, CHAT_BATCH_LIMIT),
+    }))
+
+  try {
+    localStorage.setItem(CHATS_KEY, JSON.stringify(prepared))
+  } catch {
+    try {
+      localStorage.setItem(CHATS_KEY, JSON.stringify(prepared.slice(0, 10)))
+    } catch {
+      // A blocked localStorage should never break the app.
+    }
+  }
 }
 
 function readImageFile(file) {
@@ -472,12 +625,157 @@ function HistoryDrawer({ history, open, onToggle, onClear, onCopy, copiedId }) {
   )
 }
 
+function ChatsDrawer({ open, onClose, chats, activeId, onOpen, onNew, onDelete }) {
+  useEffect(() => {
+    if (!open) return undefined
+
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') onClose()
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
+
+  if (!open) return null
+
+  const saved = chats
+    .filter((chat) => !chatIsEmpty(chat))
+    .slice()
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Saved chats"
+    >
+      <button
+        type="button"
+        aria-label="Close saved chats"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/75 backdrop-blur-sm"
+      />
+
+      <div className="relative z-10 flex max-h-[86dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl border border-white/10 bg-[#101010] shadow-2xl sm:rounded-3xl">
+        <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] p-4">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight text-white">Your chats</h2>
+            <p className="mt-0.5 text-[11px] text-muted">
+              {saved.length
+                ? `${saved.length} saved conversation${saved.length === 1 ? '' : 's'}`
+                : 'Saved on this device'}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="grid h-8 w-8 place-items-center rounded-lg border border-white/10 bg-white/[0.03] text-neutral-400 transition hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-3">
+          {saved.length === 0 ? (
+            <div className="flex flex-col items-center rounded-2xl border border-dashed border-white/10 bg-black/20 px-4 py-10 text-center">
+              <MessagesSquare className="h-5 w-5 text-neutral-600" />
+              <p className="mt-2 text-xs font-medium text-neutral-300">No saved chats yet</p>
+              <p className="mt-1 max-w-[250px] text-[11px] leading-relaxed text-muted">
+                Add her name and a message, then generate. The transcript stays here so you can
+                pick it up when she replies.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {saved.map((chat) => {
+                const active = chat.id === activeId
+                const messages = chat.messages ?? []
+                const batches = chat.batches ?? []
+
+                return (
+                  <div
+                    key={chat.id}
+                    className={`flex items-center gap-1 rounded-2xl border transition ${
+                      active
+                        ? 'border-rose-400/30 bg-rose-400/[0.07]'
+                        : 'border-white/[0.07] bg-black/25'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpen(chat)}
+                      className="min-w-0 flex-1 p-3 text-left"
+                    >
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="truncate text-[13px] font-medium text-white">
+                          {chat.name.trim() || 'Untitled chat'}
+                        </span>
+                        <span className="shrink-0 text-[9px] text-muted">
+                          {formatHistoryDate(chat.updatedAt)}
+                        </span>
+                      </span>
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
+                        <span>{chat.matchStatus === 'matched' ? 'matched' : 'not matched'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {messages.length} msg{messages.length === 1 ? '' : 's'}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {batches.length} batch{batches.length === 1 ? '' : 'es'}
+                        </span>
+                      </span>
+                      <span className="mt-1 block truncate text-[11px] text-neutral-400">
+                        {chatPreview(chat)}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onDelete(chat.id)}
+                      aria-label={`Delete ${chat.name.trim() || 'untitled chat'}`}
+                      className="mr-2 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-muted transition hover:bg-rose-400/10 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-white/[0.06] p-3">
+          <p className="mb-2 text-center text-[10px] leading-relaxed text-muted">
+            Transcripts and generated messages are saved in this browser. Screenshots stay in the
+            current session.
+          </p>
+          <button
+            type="button"
+            onClick={onNew}
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#ff9a5b] via-[#ff5c7c] to-[#ff3d8b] text-[13px] font-semibold text-[#1a060d] transition hover:brightness-105 active:scale-[0.995]"
+          >
+            <Plus className="h-4 w-4" strokeWidth={2.5} />
+            New chat
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [images, setImages] = useState([])
-  const [matchStatus, setMatchStatus] = useState('not-matched')
+  const [chats, setChats] = useState(readChats)
+  const [activeChatId, setActiveChatId] = useState(null)
+  const [chatsOpen, setChatsOpen] = useState(false)
+  const [messageDraft, setMessageDraft] = useState('')
+  const [messageRole, setMessageRole] = useState('her')
   const [resultMode, setResultMode] = useState('not-matched')
-  const [context, setContext] = useState('')
   const [vibes, setVibes] = useState(['auto'])
   const [isDragging, setIsDragging] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
@@ -493,9 +791,18 @@ export default function App() {
   const fileInputRef = useRef(null)
   const resultsRef = useRef(null)
   const imagesRef = useRef([])
+  const activeChatIdRef = useRef(null)
+  const chatsRef = useRef(chats)
   const dragDepth = useRef(0)
   const toastTimer = useRef(null)
   const copyTimer = useRef(null)
+
+  const activeChat = chats.find((chat) => chat.id === activeChatId) ?? null
+  const chatName = activeChat?.name ?? ''
+  const chatNotes = activeChat?.notes ?? ''
+  const chatMessages = activeChat?.messages ?? []
+  const matchStatus = activeChat?.matchStatus ?? 'not-matched'
+  const savedChats = chats.filter((chat) => !chatIsEmpty(chat))
 
   useEffect(() => {
     return () => {
@@ -507,6 +814,43 @@ export default function App() {
   useEffect(() => {
     imagesRef.current = images
   }, [images])
+
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId
+  }, [activeChatId])
+
+  useEffect(() => {
+    chatsRef.current = chats
+  }, [chats])
+
+  useEffect(() => {
+    const flush = () => persistChats(chatsRef.current)
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [])
+
+  // Reopen the most recent conversation on load so a returning chat is ready to continue.
+  useEffect(() => {
+    if (activeChatIdRef.current || !chats.length) return
+
+    const first = chats[0]
+    activeChatIdRef.current = first.id
+    setActiveChatId(first.id)
+
+    const latest = first.batches[0]
+    if (latest) {
+      setReplies(latest.replies.map((reply) => ({ ...reply })))
+      setCurrentBatchId(latest.id)
+      setResultMode(latest.matchStatus)
+    }
+    // Runs once against the chats loaded from storage.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  useEffect(() => {
+    const timer = setTimeout(() => persistChats(chats), 250)
+    return () => clearTimeout(timer)
+  }, [chats])
 
   useEffect(() => {
     try {
@@ -609,6 +953,142 @@ export default function App() {
     setImages([])
   }
 
+  const ensureActiveChat = () => {
+    const currentId = activeChatIdRef.current
+    if (currentId) return currentId
+
+    const chat = createChat()
+    activeChatIdRef.current = chat.id
+    setActiveChatId(chat.id)
+    setChats((previous) => [chat, ...previous])
+    return chat.id
+  }
+
+  const updateActiveChat = (mutator) => {
+    const id = ensureActiveChat()
+    const now = new Date().toISOString()
+
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === id ? { ...mutator(chat), id: chat.id, updatedAt: now } : chat,
+      ),
+    )
+  }
+
+  const changeChatName = (value) =>
+    updateActiveChat((chat) => ({ ...chat, name: value.slice(0, CHAT_NAME_LIMIT) }))
+
+  const changeChatNotes = (value) =>
+    updateActiveChat((chat) => ({ ...chat, notes: value.slice(0, 2000) }))
+
+  const changeMatchStatus = (status) =>
+    updateActiveChat((chat) => ({ ...chat, matchStatus: status }))
+
+  const addChatMessage = () => {
+    const text = messageDraft.trim()
+    if (!text) return
+
+    const id = ensureActiveChat()
+    const now = new Date().toISOString()
+    const message = {
+      id: createId('message'),
+      role: messageRole,
+      text: text.slice(0, MESSAGE_LIMIT),
+      at: now,
+    }
+
+    setChats((previous) =>
+      previous.map((chat) =>
+        chat.id === id
+          ? {
+              ...chat,
+              messages: [...chat.messages, message].slice(-CHAT_MESSAGE_LIMIT),
+              updatedAt: now,
+            }
+          : chat,
+      ),
+    )
+    setMessageDraft('')
+  }
+
+  const removeChatMessage = (messageId) =>
+    updateActiveChat((chat) => ({
+      ...chat,
+      messages: chat.messages.filter((message) => message.id !== messageId),
+    }))
+
+  const clearChatMessages = () =>
+    updateActiveChat((chat) => ({ ...chat, messages: [] }))
+
+  const openChat = (chat) => {
+    if (!chat) return
+
+    activeChatIdRef.current = chat.id
+    setActiveChatId(chat.id)
+    setChatsOpen(false)
+    imagesRef.current = []
+    setImages([])
+    setError(null)
+    setCopiedId(null)
+    setMessageDraft('')
+
+    const latest = chat.batches[0]
+    setReplies(latest ? latest.replies.map((reply) => ({ ...reply })) : [])
+    setCurrentBatchId(latest?.id ?? null)
+    setResultMode(latest?.matchStatus ?? chat.matchStatus)
+    showToast(`Opened ${chat.name.trim() || 'Untitled chat'}`)
+  }
+
+  const startNewChat = () => {
+    const current = chats.find((chat) => chat.id === activeChatIdRef.current)
+
+    setChatsOpen(false)
+    setMessageDraft('')
+    setError(null)
+    setCopiedId(null)
+    setReplies([])
+    setCurrentBatchId(null)
+    setResultMode('not-matched')
+    imagesRef.current = []
+    setImages([])
+
+    if (current && chatIsEmpty(current)) {
+      showToast('Ready for a new chat')
+      return
+    }
+
+    const chat = createChat()
+    activeChatIdRef.current = chat.id
+    setActiveChatId(chat.id)
+    setChats((previous) => [chat, ...previous])
+    showToast('New chat started')
+  }
+
+  const deleteChat = (id) => {
+    const chat = chats.find((item) => item.id === id)
+    const label = chat?.name.trim() || 'this chat'
+    if (typeof window !== 'undefined' && !window.confirm(`Delete ${label} and its saved messages?`)) {
+      return
+    }
+
+    const remaining = chats.filter((item) => item.id !== id)
+    setChats(remaining)
+
+    if (activeChatIdRef.current === id) {
+      const next = remaining.find((item) => !chatIsEmpty(item)) ?? null
+      const latest = next?.batches[0]
+      activeChatIdRef.current = next?.id ?? null
+      setActiveChatId(next?.id ?? null)
+      imagesRef.current = []
+      setImages([])
+      setReplies(latest ? latest.replies.map((reply) => ({ ...reply })) : [])
+      setCurrentBatchId(latest?.id ?? null)
+      setResultMode(latest?.matchStatus ?? next?.matchStatus ?? 'not-matched')
+    }
+
+    showToast('Chat deleted')
+  }
+
   // Paste screenshots straight from the clipboard anywhere on the page.
   useEffect(() => {
     const onPaste = (event) => {
@@ -676,18 +1156,21 @@ export default function App() {
       return
     }
 
-    if (!images.length && !context.trim()) {
-      showToast('Add at least one screenshot or some context first.', 'error')
+    if (!images.length && !chatNotes.trim() && !chatMessages.length) {
+      showToast('Add a screenshot, a message, or some notes first.', 'error')
       return
     }
 
-    const trimmedContext = context.trim()
+    const trimmedNotes = chatNotes.trim()
     const vibeLabels = selectedVibeLabels(vibes)
     const imagePayload = images.map((item) => ({
       mimeType: item.mimeType,
       base64: item.base64,
     }))
     const mode = matchStatus
+    const messagePayload = chatMessages.slice(-40).map(({ role, text }) => ({ role, text }))
+    const previousReplies = (activeChat?.batches?.[0]?.replies ?? []).map((item) => item.reply)
+    const chatId = ensureActiveChat()
 
     setError(null)
     setCopiedId(null)
@@ -699,10 +1182,12 @@ export default function App() {
       const generated = await fetchGeminiReplies({
         apiKey,
         model,
-        context: trimmedContext,
+        context: trimmedNotes,
         vibes: vibeLabels,
         images: imagePayload,
         matchStatus: mode,
+        messages: messagePayload,
+        previousReplies,
       })
 
       const nextReplies = generated.map((item) => ({ ...item, id: createId('reply') }))
@@ -712,19 +1197,32 @@ export default function App() {
         createdAt: new Date().toISOString(),
         model,
         vibes: vibeLabels,
-        context: trimmedContext.slice(0, 400),
+        context: trimmedNotes.slice(0, 400),
         hasImage: imagePayload.length > 0,
         imageCount: imagePayload.length,
         matchStatus: mode,
         replies: nextReplies,
       }
 
-      setReplies(nextReplies)
-      setCurrentBatchId(batchId)
       setHistory((previous) => [batch, ...previous].slice(0, HISTORY_LIMIT))
-      setTimeout(() => {
-        resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      }, 80)
+      setChats((previous) =>
+        previous.map((chat) =>
+          chat.id === chatId
+            ? {
+                ...chat,
+                batches: [batch, ...chat.batches].slice(0, CHAT_BATCH_LIMIT),
+                updatedAt: new Date().toISOString(),
+              }
+            : chat,
+        ),
+      )
+      if (activeChatIdRef.current === chatId) {
+        setReplies(nextReplies)
+        setCurrentBatchId(batchId)
+        setTimeout(() => {
+          resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }, 80)
+      }
     } catch (err) {
       setError({
         title: "Couldn't generate replies",
@@ -751,6 +1249,7 @@ export default function App() {
       mimeType: item.mimeType,
       base64: item.base64,
     }))
+    const chatId = activeChatIdRef.current
 
     setError(null)
     setCopiedId(null)
@@ -760,17 +1259,20 @@ export default function App() {
       const improved = await fetchRefinedReply({
         apiKey,
         model,
-        context: context.trim(),
+        context: chatNotes.trim(),
         vibes: vibeLabels,
         images: imagePayload,
         matchStatus: resultMode,
+        messages: chatMessages.slice(-40).map(({ role, text }) => ({ role, text })),
         reply,
       })
 
       const nextReply = { ...reply, ...improved, id: reply.id }
-      setReplies((current) =>
-        current.map((item) => (item.id === reply.id ? nextReply : item)),
-      )
+      if (activeChatIdRef.current === chatId) {
+        setReplies((current) =>
+          current.map((item) => (item.id === reply.id ? nextReply : item)),
+        )
+      }
 
       if (currentBatchId) {
         setHistory((current) =>
@@ -783,6 +1285,27 @@ export default function App() {
                   ),
                 }
               : batch,
+          ),
+        )
+
+        setChats((current) =>
+          current.map((chat) =>
+            chat.id === chatId
+              ? {
+                  ...chat,
+                  batches: chat.batches.map((batch) =>
+                    batch.id === currentBatchId
+                      ? {
+                          ...batch,
+                          replies: batch.replies.map((item) =>
+                            item.id === reply.id ? nextReply : item,
+                          ),
+                        }
+                      : batch,
+                  ),
+                  updatedAt: new Date().toISOString(),
+                }
+              : chat,
           ),
         )
       }
@@ -861,14 +1384,30 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Open settings"
-            className="grid h-10 w-10 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-neutral-400 transition hover:border-white/15 hover:text-white active:scale-95"
-          >
-            <SettingsIcon className="h-[18px] w-[18px]" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setChatsOpen(true)}
+              aria-label="Open saved chats"
+              className="relative grid h-10 w-10 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-neutral-400 transition hover:border-white/15 hover:text-white active:scale-95"
+            >
+              <MessagesSquare className="h-[18px] w-[18px]" />
+              {savedChats.length > 0 && (
+                <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full border border-[#0a0a0a] bg-rose-500 px-1 text-[9px] font-semibold text-white">
+                  {savedChats.length > 9 ? '9+' : savedChats.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Open settings"
+              className="grid h-10 w-10 place-items-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-neutral-400 transition hover:border-white/15 hover:text-white active:scale-95"
+            >
+              <SettingsIcon className="h-[18px] w-[18px]" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -901,6 +1440,46 @@ export default function App() {
               <span className="text-[11px] text-muted">
                 {images.length ? `${images.length}/${MAX_IMAGES} screenshots` : 'Profile + chat'}
               </span>
+            </div>
+
+            <div className="mb-3 flex items-center gap-2 rounded-2xl border border-white/[0.08] bg-white/[0.02] p-2">
+              <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-white/10 bg-white/[0.03] text-neutral-300">
+                <MessagesSquare className="h-4 w-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <input
+                  value={chatName}
+                  onChange={(event) => changeChatName(event.target.value)}
+                  placeholder="Her name"
+                  aria-label="Chat label"
+                  maxLength={CHAT_NAME_LIMIT}
+                  className="w-full bg-transparent text-[13px] font-medium text-white placeholder:text-muted outline-none"
+                />
+                <p className="mt-0.5 truncate text-[10px] text-muted">
+                  {chatMessages.length
+                    ? `${chatMessages.length} msg${chatMessages.length === 1 ? '' : 's'}`
+                    : 'New chat'}
+                  {' · '}
+                  {isMatched ? 'matched' : 'not matched'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={startNewChat}
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-neutral-300 transition hover:border-white/20 hover:text-white"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                New
+              </button>
+              <button
+                type="button"
+                onClick={() => setChatsOpen(true)}
+                aria-label="Open saved chats"
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-[11px] font-medium text-neutral-300 transition hover:border-rose-400/30 hover:text-white"
+              >
+                <MessagesSquare className="h-3.5 w-3.5" />
+                {savedChats.length > 1 ? savedChats.length : 'Chats'}
+              </button>
             </div>
 
             <input
@@ -1026,17 +1605,134 @@ export default function App() {
 
             <div className="mt-4">
               <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-medium text-neutral-300">
+                  Conversation <span className="font-normal text-muted">(saved)</span>
+                </p>
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] tabular-nums text-muted">
+                    {chatMessages.length} {chatMessages.length === 1 ? 'line' : 'lines'}
+                  </span>
+                  {chatMessages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearChatMessages}
+                      className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[10px] font-medium text-muted transition hover:bg-white/[0.05] hover:text-rose-300"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2 max-h-56 space-y-2 overflow-y-auto rounded-2xl border border-white/10 bg-black/30 p-3">
+                {chatMessages.length === 0 ? (
+                  <p className="py-2 text-center text-[11px] leading-relaxed text-muted">
+                    Paste her last message below, or add what you already sent. This chat stays
+                    saved on this device.
+                  </p>
+                ) : (
+                  chatMessages.map((message) => (
+                    <div
+                      key={message.id}
+                      className={`flex ${message.role === 'me' ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`relative max-w-[86%] rounded-2xl border px-3 py-2 ${
+                          message.role === 'me'
+                            ? 'border-rose-400/20 bg-rose-400/[0.08]'
+                            : 'border-white/10 bg-white/[0.04]'
+                        }`}
+                      >
+                        <p className="whitespace-pre-wrap break-words text-[12px] leading-relaxed text-neutral-100">
+                          {message.text}
+                        </p>
+                        <p
+                          className={`mt-1 text-[9px] uppercase tracking-wider ${
+                            message.role === 'me' ? 'text-rose-200/50' : 'text-muted'
+                          }`}
+                        >
+                          {message.role === 'me' ? 'You' : 'Her'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => removeChatMessage(message.id)}
+                          aria-label="Remove message"
+                          className="absolute -right-1.5 -top-1.5 grid h-5 w-5 place-items-center rounded-full border border-white/10 bg-[#111] text-muted transition hover:text-rose-300"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="mt-2 flex items-center gap-1.5">
+                <div className="flex shrink-0 rounded-xl border border-white/10 bg-white/[0.02] p-0.5">
+                  {[
+                    { id: 'her', label: 'Her' },
+                    { id: 'me', label: 'You' },
+                  ].map((role) => (
+                    <button
+                      key={role.id}
+                      type="button"
+                      aria-pressed={messageRole === role.id}
+                      onClick={() => setMessageRole(role.id)}
+                      className={`h-8 rounded-lg px-2.5 text-[11px] font-medium transition ${
+                        messageRole === role.id
+                          ? 'bg-white/[0.09] text-white'
+                          : 'text-muted hover:text-neutral-200'
+                      }`}
+                    >
+                      {role.label}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  value={messageDraft}
+                  onChange={(event) => setMessageDraft(event.target.value.slice(0, MESSAGE_LIMIT))}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      event.preventDefault()
+                      addChatMessage()
+                    }
+                  }}
+                  maxLength={MESSAGE_LIMIT}
+                  placeholder={messageRole === 'her' ? 'Paste her new message…' : 'What did you send?'}
+                  aria-label={messageRole === 'her' ? 'Her new message' : 'Your message'}
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-black/40 px-3 text-[13px] text-white placeholder:text-muted outline-none transition focus:border-rose-400/50 focus:ring-2 focus:ring-rose-500/10"
+                />
+
+                <button
+                  type="button"
+                  onClick={addChatMessage}
+                  disabled={!messageDraft.trim()}
+                  aria-label="Add message to chat"
+                  className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-rose-400/25 bg-rose-400/10 text-rose-200 transition hover:bg-rose-400/15 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={2.5} />
+                </button>
+              </div>
+              <p className="mt-1.5 text-[10px] text-muted">
+                Saved automatically for this chat. Screenshots stay in this session.
+              </p>
+            </div>
+
+            <div className="mt-4">
+              <div className="flex items-center justify-between gap-3">
                 <label htmlFor="context" className="text-xs font-medium text-neutral-300">
-                  More context <span className="font-normal text-muted">(optional)</span>
+                  Notes <span className="font-normal text-muted">(optional)</span>
                 </label>
-                <span className="text-[10px] tabular-nums text-muted">{context.length}/2000</span>
+                <span className="text-[10px] tabular-nums text-muted">{chatNotes.length}/2000</span>
               </div>
               <textarea
                 id="context"
-                value={context}
-                onChange={(event) => setContext(event.target.value.slice(0, 2000))}
-                rows={3}
-                placeholder="Paste her prompt, bio, or chat messages… add anything else you know."
+                value={chatNotes}
+                onChange={(event) => changeChatNotes(event.target.value)}
+                rows={2}
+                placeholder="Her prompt, bio, or anything worth remembering…"
                 className="mt-2 w-full resize-none rounded-2xl border border-white/10 bg-black/40 px-3.5 py-3 text-[14px] leading-relaxed text-white placeholder:text-muted outline-none transition focus:border-rose-400/50 focus:ring-2 focus:ring-rose-500/10"
               />
             </div>
@@ -1072,7 +1768,7 @@ export default function App() {
                       key={mode.id}
                       type="button"
                       aria-pressed={active}
-                      onClick={() => setMatchStatus(mode.id)}
+                      onClick={() => changeMatchStatus(mode.id)}
                       className={`flex items-start gap-2 rounded-xl border p-2.5 text-left transition active:scale-[0.99] ${
                         active
                           ? 'border-rose-400/35 bg-rose-400/10 text-rose-100'
@@ -1253,6 +1949,16 @@ export default function App() {
       </main>
 
       <SettingsModal open={settingsOpen} onClose={closeSettings} />
+
+      <ChatsDrawer
+        open={chatsOpen}
+        onClose={() => setChatsOpen(false)}
+        chats={chats}
+        activeId={activeChatId}
+        onOpen={openChat}
+        onNew={startNewChat}
+        onDelete={deleteChat}
+      />
 
       {toast && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(1.5rem+env(safe-area-inset-bottom))] z-[60] flex justify-center px-4">

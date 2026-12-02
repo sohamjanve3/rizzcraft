@@ -9,6 +9,8 @@ export const SYSTEM_INSTRUCTION = `You are an elite dating conversationalist and
 
 The user's match status is provided in the request.
 
+A saved conversation transcript may be included. It is ordered oldest to newest and each line is prefixed with HER or YOU. Treat it as exact ground truth: write the next message that naturally follows the newest line, and never repeat or contradict anything already said. If an "Already suggested" list is included, do not reuse or lightly reword those options.
+
 **If MATCHED:** Write 4 distinct next messages that move the existing conversation forward. Build on what was already said, escalate playful tension, make it easy for her to reply, and steer toward a date or a stronger connection. Do not restart the conversation, repeat her words, or ask something already answered.
 
 **If NOT MATCHED YET:** Write 4 distinct profile-based comments or openers designed to maximize the chance she replies and matches. Reference a specific photo, prompt, or detail in a way that is impossible to copy-paste to someone else, shows you actually looked, and gives her an easy, fun reason to respond.
@@ -261,7 +263,28 @@ export function normalizeSingleReply(payload) {
   return normalizeReplyList(payload)[0] ?? null
 }
 
-function buildUserParts({ context, vibes, images, matchStatus, instruction }) {
+function buildTranscript(messages) {
+  if (!Array.isArray(messages)) return ''
+
+  return messages
+    .filter((message) => message && typeof message.text === 'string' && message.text.trim())
+    .slice(-40)
+    .map((message) => {
+      const label = message.role === 'me' ? 'YOU' : 'HER'
+      return `${label}: ${message.text.trim()}`
+    })
+    .join('\n')
+}
+
+function buildUserParts({
+  context,
+  vibes,
+  images,
+  matchStatus,
+  messages,
+  previousReplies,
+  instruction,
+}) {
   const parts = []
   const imageList = Array.isArray(images) ? images : []
 
@@ -277,27 +300,60 @@ function buildUserParts({ context, vibes, images, matchStatus, instruction }) {
   }
 
   const angleText = vibes?.length ? vibes.join(', ') : 'Auto-Mix (Best)'
-  const contextText = context?.trim() || '(No extra text provided — rely on the screenshots.)'
+  const contextText = context?.trim() || '(No extra notes provided.)'
+  const transcriptText = buildTranscript(messages)
+  const priorText = Array.isArray(previousReplies)
+    ? previousReplies
+        .filter((item) => typeof item === 'string' && item.trim())
+        .slice(0, 4)
+        .map((item) => `- ${item.trim()}`)
+        .join('\n')
+    : ''
+
   const modeText =
     matchStatus === 'matched'
       ? 'MATCHED — she is already in the chat. Advance the conversation.'
       : 'NOT MATCHED YET — she has not matched. Comment on her profile to earn a match.'
   const evidenceText = imageList.length
     ? `Uploaded screenshots: ${imageList.length}. Treat them as one profile/chat and use details from all of them.`
-    : 'No screenshots uploaded — rely on the pasted context.'
+    : transcriptText
+      ? 'No screenshots uploaded this time — rely on the saved conversation transcript and notes.'
+      : 'No screenshots uploaded — rely on the saved notes.'
 
-  parts.push({
-    text: `Match status: ${modeText}\n\n${evidenceText}\n\nSelected angle(s): ${angleText}\n\nUser context:\n${contextText}\n\n${instruction}`,
-  })
+  const blocks = [`Match status: ${modeText}`, evidenceText]
+
+  if (transcriptText) {
+    blocks.push(`Saved conversation (oldest to newest, exact ground truth):\n${transcriptText}`)
+  }
+
+  if (priorText) {
+    blocks.push(`Already suggested — do not reuse or lightly reword these:\n${priorText}`)
+  }
+
+  blocks.push(`Selected angle(s): ${angleText}`)
+  blocks.push(`User notes:\n${contextText}`)
+  blocks.push(instruction)
+
+  parts.push({ text: blocks.join('\n\n') })
 
   return parts
 }
 
-function buildGenerationPayload({ context, vibes, images, matchStatus }) {
+function buildGenerationPayload({
+  context,
+  vibes,
+  images,
+  matchStatus,
+  messages,
+  previousReplies,
+}) {
+  const hasConversation = Array.isArray(messages) && messages.length > 0
   const instruction =
     matchStatus === 'matched'
-      ? 'Generate exactly 4 next messages that move this conversation forward. Build on the existing chat, make each one easy and fun to answer, and return only the JSON array.'
-      : 'Generate exactly 4 profile-based comments or openers that maximize the chance she replies and matches. Ground every line in a specific micro-detail from her photos or prompts, and return only the JSON array.'
+      ? hasConversation
+        ? 'Generate exactly 4 next messages that continue directly from the newest line in the saved conversation. Build on the existing chat, do not repeat earlier points, make each one easy and fun to answer, and return only the JSON array.'
+        : 'Generate exactly 4 next messages that move this conversation forward. Build on any context provided, make each one easy and fun to answer, and return only the JSON array.'
+      : 'Generate exactly 4 profile-based comments or openers that maximize the chance she replies and matches. Ground every line in a specific micro-detail from her photos, prompts, or saved notes, and return only the JSON array.'
 
   return {
     systemInstruction: {
@@ -306,7 +362,15 @@ function buildGenerationPayload({ context, vibes, images, matchStatus }) {
     contents: [
       {
         role: 'user',
-        parts: buildUserParts({ context, vibes, images, matchStatus, instruction }),
+        parts: buildUserParts({
+          context,
+          vibes,
+          images,
+          matchStatus,
+          messages,
+          previousReplies,
+          instruction,
+        }),
       },
     ],
     generationConfig: {
@@ -317,7 +381,7 @@ function buildGenerationPayload({ context, vibes, images, matchStatus }) {
   }
 }
 
-function buildRefinementPayload({ context, vibes, images, matchStatus, reply }) {
+function buildRefinementPayload({ context, vibes, images, matchStatus, messages, reply }) {
   const modeInstruction =
     matchStatus === 'matched'
       ? 'Make it a stronger next message that moves the conversation forward.'
@@ -335,6 +399,7 @@ function buildRefinementPayload({ context, vibes, images, matchStatus, reply }) 
           vibes,
           images,
           matchStatus,
+          messages,
           instruction: `Rewrite this single option so it is bolder and wittier. ${modeInstruction}\n\nTechnique: ${reply.angle}\nMicro-detail: ${reply.hook_detail || '(use the strongest detail available)'}\nCurrent option: ${reply.reply}\n\nReturn exactly 1 JSON object, not an array.`,
         }),
       },
@@ -354,11 +419,20 @@ export async function generateReplies({
   vibes,
   images = [],
   matchStatus = 'not-matched',
+  messages = [],
+  previousReplies = [],
 }) {
   const text = await requestGemini({
     apiKey,
     model,
-    payload: buildGenerationPayload({ context, vibes, images, matchStatus }),
+    payload: buildGenerationPayload({
+      context,
+      vibes,
+      images,
+      matchStatus,
+      messages,
+      previousReplies,
+    }),
   })
   const replies = normalizeReplyList(parseJsonPayload(text))
 
@@ -378,12 +452,13 @@ export async function refineReply({
   vibes,
   images = [],
   matchStatus = 'not-matched',
+  messages = [],
   reply,
 }) {
   const text = await requestGemini({
     apiKey,
     model,
-    payload: buildRefinementPayload({ context, vibes, images, matchStatus, reply }),
+    payload: buildRefinementPayload({ context, vibes, images, matchStatus, messages, reply }),
   })
   const improved = normalizeSingleReply(parseJsonPayload(text))
 
